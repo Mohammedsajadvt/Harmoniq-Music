@@ -107,54 +107,83 @@ class SaavnApi {
     }
   }
 
-  /// Search for full-length songs with high precision
+  /// Normalize search operators (like album:"..." or artist:"...") for JioSaavn search
+  String _normalizeQuery(String query) {
+    return query
+        .replaceAll(RegExp(r'\b(album|artist):', caseSensitive: false), '')
+        .replaceAll('"', '')
+        .trim();
+  }
+
+  /// Search for full-length songs with high precision (Supports unlimited multi-page pagination)
   Future<List<TrackModel>> searchTracks({
     required String query,
-    int limit = 50,
+    int limit = 100,
     int offset = 0,
     LanguageOption? language,
   }) async {
-    final page = (offset / limit.clamp(1, 50)).floor() + 1;
+    const int pageSize = 50;
+    int currentPage = (offset ~/ pageSize) + 1;
+    final cleanQuery = _normalizeQuery(query);
+    if (cleanQuery.isEmpty) return [];
+
     final langTag = language?.searchTag;
     final effectiveQuery = (langTag != null && langTag.isNotEmpty)
-        ? (query.toLowerCase().contains(langTag.toLowerCase()) ? query : '$query $langTag')
-        : query;
+        ? (cleanQuery.toLowerCase().contains(langTag.toLowerCase()) ? cleanQuery : '$cleanQuery $langTag')
+        : cleanQuery;
 
-    final uri = Uri.parse(
-      'https://www.jiosaavn.com/api.php?__call=search.getResults&_format=json&_marker=0&cc=in&includeMetaTags=1&p=$page&n=${limit.clamp(1, 50)}&q=${Uri.encodeComponent(effectiveQuery)}',
-    );
+    final List<TrackModel> allTracks = [];
+    final Set<String> seenIds = {};
+    final int maxPages = (limit / pageSize).ceil().clamp(1, 20);
 
-    try {
-      debugPrint('🟢 [SaavnApi] Search: $effectiveQuery (page $page)');
-      final response = await _client.get(uri).timeout(const Duration(seconds: 8));
+    for (int i = 0; i < maxPages && allTracks.length < limit; i++) {
+      final uri = Uri.parse(
+        'https://www.jiosaavn.com/api.php?__call=search.getResults&_format=json&_marker=0&cc=in&includeMetaTags=1&p=$currentPage&n=$pageSize&q=${Uri.encodeComponent(effectiveQuery)}',
+      );
 
-      if (response.statusCode == 200) {
-        final data = json.decode(response.body);
-        final List results = data['results'] ?? [];
-        final tracks = results
-            .map((item) => _mapSongToTrack(item as Map<String, dynamic>))
-            .whereType<TrackModel>()
-            .toList();
+      try {
+        debugPrint('🟢 [SaavnApi] Search: $effectiveQuery (page $currentPage)');
+        final response = await _client.get(uri).timeout(const Duration(seconds: 8));
 
-        debugPrint('✅ [SaavnApi] Found ${tracks.length} full-length tracks');
-        return tracks;
+        if (response.statusCode == 200) {
+          final data = json.decode(response.body);
+          final List results = data['results'] ?? [];
+          if (results.isEmpty) break;
+
+          int addedCount = 0;
+          for (final item in results) {
+            final track = _mapSongToTrack(item as Map<String, dynamic>);
+            if (track != null && seenIds.add(track.id)) {
+              allTracks.add(track);
+              addedCount++;
+            }
+          }
+
+          if (addedCount == 0) break;
+          currentPage++;
+        } else {
+          break;
+        }
+      } catch (e) {
+        debugPrint('❌ [SaavnApi] Search error: $e');
+        break;
       }
-    } catch (e) {
-      debugPrint('❌ [SaavnApi] Search error: $e');
     }
-    return [];
+
+    debugPrint('✅ [SaavnApi] Found ${allTracks.length} full-length tracks');
+    return allTracks;
   }
 
-  /// Get Top Trending songs (Full tracks)
+  /// Get Top Trending songs (Full tracks, unlimited pagination)
   Future<List<TrackModel>> getTrendingTracks({
-    int limit = 50,
+    int limit = 100,
     int offset = 0,
     LanguageOption? language,
   }) async {
     // If language is selected, search language specific trending hits
     String query = 'trending top hits';
     if (language != null && language.searchTag != null && language.searchTag!.isNotEmpty) {
-      query = '${language.searchTag} top hits 2024';
+      query = '${language.searchTag} top hits';
     } else if (language != null && language.name.isNotEmpty && language.code.isNotEmpty) {
       query = '${language.name} top songs';
     }
@@ -162,23 +191,25 @@ class SaavnApi {
     final tracks = await searchTracks(query: query, limit: limit, offset: offset, language: language);
     if (tracks.isNotEmpty) return tracks;
 
-    // Fallback: Default India Superhits Top 50 Playlist
-    try {
-      final uri = Uri.parse(
-        'https://www.jiosaavn.com/api.php?__call=playlist.getDetails&_format=json&_marker=0&cc=in&listid=1134548194',
-      );
-      final response = await _client.get(uri).timeout(const Duration(seconds: 8));
-      if (response.statusCode == 200) {
-        final data = json.decode(response.body);
-        final List songs = data['songs'] ?? [];
-        final list = songs
-            .map((s) => _mapSongToTrack(s as Map<String, dynamic>))
-            .whereType<TrackModel>()
-            .toList();
-        if (list.isNotEmpty) return list;
+    // Fallback (initial load only): Default India Superhits Playlist
+    if (offset == 0) {
+      try {
+        final uri = Uri.parse(
+          'https://www.jiosaavn.com/api.php?__call=playlist.getDetails&_format=json&_marker=0&cc=in&listid=1134548194',
+        );
+        final response = await _client.get(uri).timeout(const Duration(seconds: 8));
+        if (response.statusCode == 200) {
+          final data = json.decode(response.body);
+          final List songs = data['songs'] ?? [];
+          final list = songs
+              .map((s) => _mapSongToTrack(s as Map<String, dynamic>))
+              .whereType<TrackModel>()
+              .toList();
+          if (list.isNotEmpty) return list;
+        }
+      } catch (e) {
+        debugPrint('⚠️ [SaavnApi] Playlist fallback error: $e');
       }
-    } catch (e) {
-      debugPrint('⚠️ [SaavnApi] Playlist fallback error: $e');
     }
 
     return [];
@@ -187,7 +218,7 @@ class SaavnApi {
   /// Get tracks by genre
   Future<List<TrackModel>> getTracksByGenre({
     required String genre,
-    int limit = 50,
+    int limit = 100,
     int offset = 0,
     LanguageOption? language,
   }) async {
@@ -220,67 +251,107 @@ class SaavnApi {
     return '';
   }
 
-  /// Get Featured Albums
-  Future<List<AlbumModel>> getFeaturedAlbums({int limit = 50}) async {
-    try {
-      final uri = Uri.parse(
-        'https://www.jiosaavn.com/api.php?__call=search.getAlbumResults&_format=json&_marker=0&cc=in&p=1&n=$limit&q=top%20albums%202024',
-      );
-      final response = await _client.get(uri).timeout(const Duration(seconds: 8));
-      if (response.statusCode == 200) {
-        final data = json.decode(response.body);
-        final List results = data['results'] ?? [];
-        return results.map((item) {
-          String img = item['image']?.toString() ?? '';
-          if (img.isNotEmpty) {
-            img = img.replaceAll('150x150', '500x500');
+  /// Get Featured Albums (Supports unlimited multi-page pagination)
+  Future<List<AlbumModel>> getFeaturedAlbums({int limit = 100, int offset = 0}) async {
+    const int pageSize = 50;
+    int currentPage = (offset ~/ pageSize) + 1;
+    final List<AlbumModel> allAlbums = [];
+    final Set<String> seenIds = {};
+    final int maxPages = (limit / pageSize).ceil().clamp(1, 20);
+
+    for (int i = 0; i < maxPages && allAlbums.length < limit; i++) {
+      try {
+        final uri = Uri.parse(
+          'https://www.jiosaavn.com/api.php?__call=search.getAlbumResults&_format=json&_marker=0&cc=in&p=$currentPage&n=$pageSize&q=top%20albums',
+        );
+        final response = await _client.get(uri).timeout(const Duration(seconds: 8));
+        if (response.statusCode == 200) {
+          final data = json.decode(response.body);
+          final List results = data['results'] ?? [];
+          if (results.isEmpty) break;
+
+          int addedCount = 0;
+          for (final item in results) {
+            String img = item['image']?.toString() ?? '';
+            if (img.isNotEmpty) {
+              img = img.replaceAll('150x150', '500x500');
+            }
+            final album = AlbumModel(
+              id: 'sv_alb_${item['id'] ?? UniqueKey().toString()}',
+              name: _cleanString(item['title'] ?? item['name'] ?? 'Album'),
+              artistId: 'sv_art_${item['primary_artists_id'] ?? '0'}',
+              artistName: _cleanString(item['primary_artists'] ?? item['artist'] ?? 'Various Artists'),
+              releasedate: item['year']?.toString() ?? '2024',
+              image: img.isNotEmpty ? img : 'https://images.unsplash.com/photo-1514525253161-7a46d19cd819?w=500&auto=format&fit=crop',
+              zip: '',
+            );
+            if (seenIds.add(album.id)) {
+              allAlbums.add(album);
+              addedCount++;
+            }
           }
-          return AlbumModel(
-            id: 'sv_alb_${item['id'] ?? UniqueKey().toString()}',
-            name: _cleanString(item['title'] ?? item['name'] ?? 'Album'),
-            artistId: 'sv_art_${item['primary_artists_id'] ?? '0'}',
-            artistName: _cleanString(item['primary_artists'] ?? item['artist'] ?? 'Various Artists'),
-            releasedate: item['year']?.toString() ?? '2024',
-            image: img.isNotEmpty ? img : 'https://images.unsplash.com/photo-1514525253161-7a46d19cd819?w=500&auto=format&fit=crop',
-            zip: '',
-          );
-        }).toList();
+          if (addedCount == 0) break;
+          currentPage++;
+        } else {
+          break;
+        }
+      } catch (e) {
+        debugPrint('❌ [SaavnApi] getFeaturedAlbums error: $e');
+        break;
       }
-    } catch (e) {
-      debugPrint('❌ [SaavnApi] getFeaturedAlbums error: $e');
     }
-    return [];
+    return allAlbums;
   }
 
-  /// Get Popular Artists
-  Future<List<ArtistModel>> getPopularArtists({int limit = 50}) async {
-    try {
-      final uri = Uri.parse(
-        'https://www.jiosaavn.com/api.php?__call=search.getArtistResults&_format=json&_marker=0&cc=in&p=1&n=$limit&q=top%20artists',
-      );
-      final response = await _client.get(uri).timeout(const Duration(seconds: 8));
-      if (response.statusCode == 200) {
-        final data = json.decode(response.body);
-        final List results = data['results'] ?? [];
-        return results.map((item) {
-          String img = item['image']?.toString() ?? '';
-          if (img.isNotEmpty) {
-            img = img.replaceAll('150x150', '500x500').replaceAll('50x50', '500x500');
+  /// Get Popular Artists (Supports unlimited multi-page pagination)
+  Future<List<ArtistModel>> getPopularArtists({int limit = 100, int offset = 0}) async {
+    const int pageSize = 50;
+    int currentPage = (offset ~/ pageSize) + 1;
+    final List<ArtistModel> allArtists = [];
+    final Set<String> seenIds = {};
+    final int maxPages = (limit / pageSize).ceil().clamp(1, 20);
+
+    for (int i = 0; i < maxPages && allArtists.length < limit; i++) {
+      try {
+        final uri = Uri.parse(
+          'https://www.jiosaavn.com/api.php?__call=search.getArtistResults&_format=json&_marker=0&cc=in&p=$currentPage&n=$pageSize&q=top%20artists',
+        );
+        final response = await _client.get(uri).timeout(const Duration(seconds: 8));
+        if (response.statusCode == 200) {
+          final data = json.decode(response.body);
+          final List results = data['results'] ?? [];
+          if (results.isEmpty) break;
+
+          int addedCount = 0;
+          for (final item in results) {
+            String img = item['image']?.toString() ?? '';
+            if (img.isNotEmpty) {
+              img = img.replaceAll('150x150', '500x500').replaceAll('50x50', '500x500');
+            }
+            final artist = ArtistModel(
+              id: 'sv_art_${item['id'] ?? UniqueKey().toString()}',
+              name: _cleanString(item['name'] ?? item['title'] ?? 'Artist'),
+              website: '',
+              joindate: '',
+              image: img.isNotEmpty ? img : 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=500&auto=format&fit=crop',
+              shorturl: '',
+              shareurl: '',
+            );
+            if (seenIds.add(artist.id)) {
+              allArtists.add(artist);
+              addedCount++;
+            }
           }
-          return ArtistModel(
-            id: 'sv_art_${item['id'] ?? UniqueKey().toString()}',
-            name: _cleanString(item['name'] ?? item['title'] ?? 'Artist'),
-            website: '',
-            joindate: '',
-            image: img.isNotEmpty ? img : 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=500&auto=format&fit=crop',
-            shorturl: '',
-            shareurl: '',
-          );
-        }).toList();
+          if (addedCount == 0) break;
+          currentPage++;
+        } else {
+          break;
+        }
+      } catch (e) {
+        debugPrint('❌ [SaavnApi] getPopularArtists error: $e');
+        break;
       }
-    } catch (e) {
-      debugPrint('❌ [SaavnApi] getPopularArtists error: $e');
     }
-    return [];
+    return allArtists;
   }
 }

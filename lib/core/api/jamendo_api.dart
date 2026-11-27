@@ -99,47 +99,60 @@ class JamendoApi {
     return '&lang=${language.code}';
   }
 
-  /// Fetch Trending / Top Tracks dynamically from Jamendo API
+  /// Fetch Trending / Top Tracks dynamically from Jamendo API (Supports unlimited multi-page pagination)
   Future<List<TrackModel>> getTrendingTracks({
-    int limit = 50,
+    int limit = 100,
     int offset = 0,
     String boost = 'popularity_month',
     LanguageOption? language,
   }) async {
     final langParam = _buildLanguageParam(language);
-    final uri = Uri.parse(
-      '${ApiConstants.tracksEndpoint}/?client_id=${ApiConstants.clientId}&format=${ApiConstants.format}&limit=$limit&offset=$offset&include=musicinfo&boost=$boost&audioformat=${_selectedFormat.value}$langParam',
-    );
+    final List<TrackModel> allTracks = [];
+    int remaining = limit;
+    int currentOffset = offset;
 
-    _logRequest('GET Trending Tracks (Lang: ${language?.name ?? "All"})', uri);
-    final stopwatch = Stopwatch()..start();
+    while (remaining > 0) {
+      final batchLimit = remaining.clamp(1, 200);
+      final uri = Uri.parse(
+        '${ApiConstants.tracksEndpoint}/?client_id=${ApiConstants.clientId}&format=${ApiConstants.format}&limit=$batchLimit&offset=$currentOffset&include=musicinfo&boost=$boost&audioformat=${_selectedFormat.value}$langParam',
+      );
 
-    try {
-      final response = await _client.get(uri);
-      stopwatch.stop();
+      _logRequest('GET Trending Tracks (Lang: ${language?.name ?? "All"})', uri);
+      final stopwatch = Stopwatch()..start();
 
-      if (response.statusCode == 200) {
-        final data = json.decode(response.body);
-        _logResponse(uri, response.statusCode, data, stopwatch.elapsedMilliseconds);
+      try {
+        final response = await _client.get(uri);
+        stopwatch.stop();
 
-        if (data['headers'] != null && data['headers']['status'] == 'success') {
-          final List results = data['results'] ?? [];
-          final tracks = results.map((item) => TrackModel.fromJson(item)).toList();
-          debugPrint('🎵 [JamendoApi] Successfully parsed ${tracks.length} dynamic live tracks');
-          return tracks;
+        if (response.statusCode == 200) {
+          final data = json.decode(response.body);
+          _logResponse(uri, response.statusCode, data, stopwatch.elapsedMilliseconds);
+
+          if (data['headers'] != null && data['headers']['status'] == 'success') {
+            final List results = data['results'] ?? [];
+            if (results.isEmpty) break;
+            final batch = results.map((item) => TrackModel.fromJson(item)).toList();
+            allTracks.addAll(batch);
+            currentOffset += results.length;
+            remaining -= results.length;
+            if (results.length < batchLimit) break;
+            continue;
+          }
         }
+        throw Exception('Failed to fetch trending tracks (HTTP ${response.statusCode})');
+      } catch (e, stack) {
+        _logError(uri, e, stack);
+        break;
       }
-      throw Exception('Failed to fetch trending tracks (HTTP ${response.statusCode})');
-    } catch (e, stack) {
-      _logError(uri, e, stack);
-      return [];
     }
+    debugPrint('🎵 [JamendoApi] Successfully parsed ${allTracks.length} dynamic live tracks');
+    return allTracks;
   }
 
-  /// Fetch Tracks filtered dynamically by Genre or Tag with language support
+  /// Fetch Tracks filtered dynamically by Genre or Tag with language support (Supports unlimited pagination)
   Future<List<TrackModel>> getTracksByGenre({
     required String genre,
-    int limit = 50,
+    int limit = 100,
     int offset = 0,
     LanguageOption? language,
   }) async {
@@ -149,39 +162,52 @@ class JamendoApi {
 
     final langParam = _buildLanguageParam(language);
     final tag = genre.toLowerCase().replaceAll(' ', '+');
-    final uri = Uri.parse(
-      '${ApiConstants.tracksEndpoint}/?client_id=${ApiConstants.clientId}&format=${ApiConstants.format}&limit=$limit&offset=$offset&tags=$tag&include=musicinfo&boost=popularity_month&audioformat=${_selectedFormat.value}$langParam',
-    );
+    final List<TrackModel> allTracks = [];
+    int remaining = limit;
+    int currentOffset = offset;
 
-    _logRequest('GET Genre Tracks ($genre, Lang: ${language?.name ?? "All"})', uri);
-    final stopwatch = Stopwatch()..start();
+    while (remaining > 0) {
+      final batchLimit = remaining.clamp(1, 200);
+      final uri = Uri.parse(
+        '${ApiConstants.tracksEndpoint}/?client_id=${ApiConstants.clientId}&format=${ApiConstants.format}&limit=$batchLimit&offset=$currentOffset&tags=$tag&include=musicinfo&boost=popularity_month&audioformat=${_selectedFormat.value}$langParam',
+      );
 
-    try {
-      final response = await _client.get(uri);
-      stopwatch.stop();
+      _logRequest('GET Genre Tracks ($genre, Lang: ${language?.name ?? "All"})', uri);
+      final stopwatch = Stopwatch()..start();
 
-      if (response.statusCode == 200) {
-        final data = json.decode(response.body);
-        _logResponse(uri, response.statusCode, data, stopwatch.elapsedMilliseconds);
+      try {
+        final response = await _client.get(uri);
+        stopwatch.stop();
 
-        if (data['headers'] != null && data['headers']['status'] == 'success') {
-          final List results = data['results'] ?? [];
-          final tracks = results.map((item) => TrackModel.fromJson(item)).toList();
-          debugPrint('🎵 [JamendoApi] Found ${tracks.length} dynamic live tracks for genre "$genre"');
-          return tracks;
+        if (response.statusCode == 200) {
+          final data = json.decode(response.body);
+          _logResponse(uri, response.statusCode, data, stopwatch.elapsedMilliseconds);
+
+          if (data['headers'] != null && data['headers']['status'] == 'success') {
+            final List results = data['results'] ?? [];
+            if (results.isEmpty) break;
+            final batch = results.map((item) => TrackModel.fromJson(item)).toList();
+            allTracks.addAll(batch);
+            currentOffset += results.length;
+            remaining -= results.length;
+            if (results.length < batchLimit) break;
+            continue;
+          }
         }
+        throw Exception('Failed to fetch tracks for genre "$genre"');
+      } catch (e, stack) {
+        _logError(uri, e, stack);
+        break;
       }
-      throw Exception('Failed to fetch tracks for genre "$genre"');
-    } catch (e, stack) {
-      _logError(uri, e, stack);
-      return [];
     }
+    debugPrint('🎵 [JamendoApi] Found ${allTracks.length} dynamic live tracks for genre "$genre"');
+    return allTracks;
   }
 
-  /// Search Tracks dynamically by keyword with language filter
+  /// Search Tracks dynamically by keyword with language filter (Supports unlimited pagination)
   Future<List<TrackModel>> searchTracks({
     required String query,
-    int limit = 50,
+    int limit = 100,
     int offset = 0,
     LanguageOption? language,
   }) async {
@@ -189,152 +215,217 @@ class JamendoApi {
 
     final langParam = _buildLanguageParam(language);
     final encodedQuery = Uri.encodeComponent(query.trim());
-    final uri = Uri.parse(
-      '${ApiConstants.tracksEndpoint}/?client_id=${ApiConstants.clientId}&format=${ApiConstants.format}&limit=$limit&offset=$offset&namesearch=$encodedQuery&include=musicinfo&audioformat=${_selectedFormat.value}$langParam',
-    );
+    final List<TrackModel> allTracks = [];
+    int remaining = limit;
+    int currentOffset = offset;
 
-    _logRequest('GET Search Tracks ("$query", Lang: ${language?.name ?? "All"})', uri);
-    final stopwatch = Stopwatch()..start();
+    while (remaining > 0) {
+      final batchLimit = remaining.clamp(1, 200);
+      final uri = Uri.parse(
+        '${ApiConstants.tracksEndpoint}/?client_id=${ApiConstants.clientId}&format=${ApiConstants.format}&limit=$batchLimit&offset=$currentOffset&namesearch=$encodedQuery&include=musicinfo&audioformat=${_selectedFormat.value}$langParam',
+      );
 
-    try {
-      final response = await _client.get(uri);
-      stopwatch.stop();
+      _logRequest('GET Search Tracks ("$query", Lang: ${language?.name ?? "All"})', uri);
+      final stopwatch = Stopwatch()..start();
 
-      if (response.statusCode == 200) {
-        final data = json.decode(response.body);
-        _logResponse(uri, response.statusCode, data, stopwatch.elapsedMilliseconds);
+      try {
+        final response = await _client.get(uri);
+        stopwatch.stop();
 
-        if (data['headers'] != null && data['headers']['status'] == 'success') {
-          final List results = data['results'] ?? [];
-          final tracks = results.map((item) => TrackModel.fromJson(item)).toList();
-          debugPrint('🔎 [JamendoApi] Search "$query" matched ${tracks.length} dynamic live tracks');
-          return tracks;
+        if (response.statusCode == 200) {
+          final data = json.decode(response.body);
+          _logResponse(uri, response.statusCode, data, stopwatch.elapsedMilliseconds);
+
+          if (data['headers'] != null && data['headers']['status'] == 'success') {
+            final List results = data['results'] ?? [];
+            if (results.isEmpty) break;
+            final batch = results.map((item) => TrackModel.fromJson(item)).toList();
+            allTracks.addAll(batch);
+            currentOffset += results.length;
+            remaining -= results.length;
+            if (results.length < batchLimit) break;
+            continue;
+          }
         }
+        throw Exception('Failed to search tracks for "$query"');
+      } catch (e, stack) {
+        _logError(uri, e, stack);
+        break;
       }
-      throw Exception('Failed to search tracks for "$query"');
-    } catch (e, stack) {
-      _logError(uri, e, stack);
-      return [];
     }
+    debugPrint('🔎 [JamendoApi] Search "$query" matched ${allTracks.length} dynamic live tracks');
+    return allTracks;
   }
 
-  /// Fetch Featured Albums dynamically
-  Future<List<AlbumModel>> getFeaturedAlbums({int limit = 50}) async {
-    final uri = Uri.parse(
-      '${ApiConstants.albumsEndpoint}/?client_id=${ApiConstants.clientId}&format=${ApiConstants.format}&limit=$limit&hasimage=true&order=popularity_month',
-    );
+  /// Fetch Featured Albums dynamically (Supports unlimited pagination)
+  Future<List<AlbumModel>> getFeaturedAlbums({int limit = 100, int offset = 0}) async {
+    final List<AlbumModel> allAlbums = [];
+    int remaining = limit;
+    int currentOffset = offset;
 
-    _logRequest('GET Featured Albums', uri);
-    final stopwatch = Stopwatch()..start();
+    while (remaining > 0) {
+      final batchLimit = remaining.clamp(1, 200);
+      final uri = Uri.parse(
+        '${ApiConstants.albumsEndpoint}/?client_id=${ApiConstants.clientId}&format=${ApiConstants.format}&limit=$batchLimit&offset=$currentOffset&hasimage=true&order=popularity_month',
+      );
 
-    try {
-      final response = await _client.get(uri);
-      stopwatch.stop();
+      _logRequest('GET Featured Albums', uri);
+      final stopwatch = Stopwatch()..start();
 
-      if (response.statusCode == 200) {
-        final data = json.decode(response.body);
-        _logResponse(uri, response.statusCode, data, stopwatch.elapsedMilliseconds);
+      try {
+        final response = await _client.get(uri);
+        stopwatch.stop();
 
-        if (data['headers'] != null && data['headers']['status'] == 'success') {
-          final List results = data['results'] ?? [];
-          return results.map((item) => AlbumModel.fromJson(item)).toList();
+        if (response.statusCode == 200) {
+          final data = json.decode(response.body);
+          _logResponse(uri, response.statusCode, data, stopwatch.elapsedMilliseconds);
+
+          if (data['headers'] != null && data['headers']['status'] == 'success') {
+            final List results = data['results'] ?? [];
+            if (results.isEmpty) break;
+            allAlbums.addAll(results.map((item) => AlbumModel.fromJson(item)).toList());
+            currentOffset += results.length;
+            remaining -= results.length;
+            if (results.length < batchLimit) break;
+            continue;
+          }
         }
+        throw Exception('Failed to fetch albums');
+      } catch (e, stack) {
+        _logError(uri, e, stack);
+        break;
       }
-      throw Exception('Failed to fetch albums');
-    } catch (e, stack) {
-      _logError(uri, e, stack);
-      return [];
     }
+    return allAlbums;
   }
 
-  /// Fetch Popular Artists dynamically
-  Future<List<ArtistModel>> getPopularArtists({int limit = 50}) async {
-    final uri = Uri.parse(
-      '${ApiConstants.artistsEndpoint}/?client_id=${ApiConstants.clientId}&format=${ApiConstants.format}&limit=$limit&hasimage=true&order=popularity_month',
-    );
+  /// Fetch Popular Artists dynamically (Supports unlimited pagination)
+  Future<List<ArtistModel>> getPopularArtists({int limit = 100, int offset = 0}) async {
+    final List<ArtistModel> allArtists = [];
+    int remaining = limit;
+    int currentOffset = offset;
 
-    _logRequest('GET Popular Artists', uri);
-    final stopwatch = Stopwatch()..start();
+    while (remaining > 0) {
+      final batchLimit = remaining.clamp(1, 200);
+      final uri = Uri.parse(
+        '${ApiConstants.artistsEndpoint}/?client_id=${ApiConstants.clientId}&format=${ApiConstants.format}&limit=$batchLimit&offset=$currentOffset&hasimage=true&order=popularity_month',
+      );
 
-    try {
-      final response = await _client.get(uri);
-      stopwatch.stop();
+      _logRequest('GET Popular Artists', uri);
+      final stopwatch = Stopwatch()..start();
 
-      if (response.statusCode == 200) {
-        final data = json.decode(response.body);
-        _logResponse(uri, response.statusCode, data, stopwatch.elapsedMilliseconds);
+      try {
+        final response = await _client.get(uri);
+        stopwatch.stop();
 
-        if (data['headers'] != null && data['headers']['status'] == 'success') {
-          final List results = data['results'] ?? [];
-          return results.map((item) => ArtistModel.fromJson(item)).toList();
+        if (response.statusCode == 200) {
+          final data = json.decode(response.body);
+          _logResponse(uri, response.statusCode, data, stopwatch.elapsedMilliseconds);
+
+          if (data['headers'] != null && data['headers']['status'] == 'success') {
+            final List results = data['results'] ?? [];
+            if (results.isEmpty) break;
+            allArtists.addAll(results.map((item) => ArtistModel.fromJson(item)).toList());
+            currentOffset += results.length;
+            remaining -= results.length;
+            if (results.length < batchLimit) break;
+            continue;
+          }
         }
+        throw Exception('Failed to fetch artists');
+      } catch (e, stack) {
+        _logError(uri, e, stack);
+        break;
       }
-      throw Exception('Failed to fetch artists');
-    } catch (e, stack) {
-      _logError(uri, e, stack);
-      return [];
     }
+    return allArtists;
   }
 
-  /// Fetch tracks belonging to a specific album dynamically
-  Future<List<TrackModel>> getTracksByAlbum(String albumId, {int limit = 30}) async {
-    final uri = Uri.parse(
-      '${ApiConstants.tracksEndpoint}/?client_id=${ApiConstants.clientId}&format=${ApiConstants.format}&album_id=$albumId&include=musicinfo&audioformat=mp32&limit=$limit&order=track_position',
-    );
+  /// Fetch tracks belonging to a specific album dynamically (Supports unlimited pagination)
+  Future<List<TrackModel>> getTracksByAlbum(String albumId, {int limit = 100, int offset = 0}) async {
+    final List<TrackModel> allTracks = [];
+    int remaining = limit;
+    int currentOffset = offset;
 
-    _logRequest('GET Album Tracks ($albumId)', uri);
-    final stopwatch = Stopwatch()..start();
+    while (remaining > 0) {
+      final batchLimit = remaining.clamp(1, 200);
+      final uri = Uri.parse(
+        '${ApiConstants.tracksEndpoint}/?client_id=${ApiConstants.clientId}&format=${ApiConstants.format}&album_id=$albumId&include=musicinfo&audioformat=mp32&limit=$batchLimit&offset=$currentOffset&order=track_position',
+      );
 
-    try {
-      final response = await _client.get(uri);
-      stopwatch.stop();
+      _logRequest('GET Album Tracks ($albumId)', uri);
+      final stopwatch = Stopwatch()..start();
 
-      if (response.statusCode == 200) {
-        final data = json.decode(response.body);
-        _logResponse(uri, response.statusCode, data, stopwatch.elapsedMilliseconds);
+      try {
+        final response = await _client.get(uri);
+        stopwatch.stop();
 
-        if (data['headers'] != null && data['headers']['status'] == 'success') {
-          final List results = data['results'] ?? [];
-          return results.map((item) => TrackModel.fromJson(item)).toList();
+        if (response.statusCode == 200) {
+          final data = json.decode(response.body);
+          _logResponse(uri, response.statusCode, data, stopwatch.elapsedMilliseconds);
+
+          if (data['headers'] != null && data['headers']['status'] == 'success') {
+            final List results = data['results'] ?? [];
+            if (results.isEmpty) break;
+            allTracks.addAll(results.map((item) => TrackModel.fromJson(item)).toList());
+            currentOffset += results.length;
+            remaining -= results.length;
+            if (results.length < batchLimit) break;
+            continue;
+          }
         }
+        throw Exception('Failed to fetch album tracks');
+      } catch (e, stack) {
+        _logError(uri, e, stack);
+        break;
       }
-      throw Exception('Failed to fetch album tracks');
-    } catch (e, stack) {
-      _logError(uri, e, stack);
-      return [];
     }
+    return allTracks;
   }
 
-  /// Fetch tracks created by a specific artist dynamically
-  Future<List<TrackModel>> getTracksByArtist(String artistId, {String? artistName, int limit = 30}) async {
+  /// Fetch tracks created by a specific artist dynamically (Supports unlimited pagination)
+  Future<List<TrackModel>> getTracksByArtist(String artistId, {String? artistName, int limit = 100, int offset = 0}) async {
     final queryParam = artistId.isNotEmpty
         ? 'artist_id=$artistId'
         : 'artist_name=${Uri.encodeComponent(artistName ?? '')}';
-    final uri = Uri.parse(
-      '${ApiConstants.tracksEndpoint}/?client_id=${ApiConstants.clientId}&format=${ApiConstants.format}&$queryParam&include=musicinfo&audioformat=mp32&limit=$limit&order=popularity_total',
-    );
+    final List<TrackModel> allTracks = [];
+    int remaining = limit;
+    int currentOffset = offset;
 
-    _logRequest('GET Artist Tracks ($artistId / $artistName)', uri);
-    final stopwatch = Stopwatch()..start();
+    while (remaining > 0) {
+      final batchLimit = remaining.clamp(1, 200);
+      final uri = Uri.parse(
+        '${ApiConstants.tracksEndpoint}/?client_id=${ApiConstants.clientId}&format=${ApiConstants.format}&$queryParam&include=musicinfo&audioformat=mp32&limit=$batchLimit&offset=$currentOffset&order=popularity_total',
+      );
 
-    try {
-      final response = await _client.get(uri);
-      stopwatch.stop();
+      _logRequest('GET Artist Tracks ($artistId / $artistName)', uri);
+      final stopwatch = Stopwatch()..start();
 
-      if (response.statusCode == 200) {
-        final data = json.decode(response.body);
-        _logResponse(uri, response.statusCode, data, stopwatch.elapsedMilliseconds);
+      try {
+        final response = await _client.get(uri);
+        stopwatch.stop();
 
-        if (data['headers'] != null && data['headers']['status'] == 'success') {
-          final List results = data['results'] ?? [];
-          return results.map((item) => TrackModel.fromJson(item)).toList();
+        if (response.statusCode == 200) {
+          final data = json.decode(response.body);
+          _logResponse(uri, response.statusCode, data, stopwatch.elapsedMilliseconds);
+
+          if (data['headers'] != null && data['headers']['status'] == 'success') {
+            final List results = data['results'] ?? [];
+            if (results.isEmpty) break;
+            allTracks.addAll(results.map((item) => TrackModel.fromJson(item)).toList());
+            currentOffset += results.length;
+            remaining -= results.length;
+            if (results.length < batchLimit) break;
+            continue;
+          }
         }
+        throw Exception('Failed to fetch artist tracks');
+      } catch (e, stack) {
+        _logError(uri, e, stack);
+        break;
       }
-      throw Exception('Failed to fetch artist tracks');
-    } catch (e, stack) {
-      _logError(uri, e, stack);
-      return [];
     }
+    return allTracks;
   }
 
   /// Get direct download URL for a track

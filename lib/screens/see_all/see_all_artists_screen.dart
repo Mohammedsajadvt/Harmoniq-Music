@@ -23,41 +23,42 @@ class SeeAllArtistsScreen extends StatefulWidget {
 
 class _SeeAllArtistsScreenState extends State<SeeAllArtistsScreen> {
   final TextEditingController _searchController = TextEditingController();
-  List<ArtistModel> _artists = [];
+  final ScrollController _scrollController = ScrollController();
   String _filterText = '';
-  bool _isLoading = false;
 
   @override
   void initState() {
     super.initState();
-    _artists = widget.initialArtists;
-    _fetchMoreArtists();
+    _scrollController.addListener(_onScroll);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final music = context.read<MusicProvider>();
+      if (music.popularArtists.isEmpty) {
+        music.fetchPopularArtists();
+      }
+    });
   }
 
-  Future<void> _fetchMoreArtists() async {
-    if (_artists.length >= 50) return;
-    setState(() => _isLoading = true);
-    final music = context.read<MusicProvider>();
-    final extended = await music.fetchAllArtists(limit: 50);
-    if (mounted) {
-      setState(() {
-        _artists = extended.isNotEmpty ? extended : widget.initialArtists;
-        _isLoading = false;
-      });
+  void _onScroll() {
+    if (!_scrollController.hasClients) return;
+    if (_scrollController.position.pixels >= _scrollController.position.maxScrollExtent - 400) {
+      context.read<MusicProvider>().fetchPopularArtists(loadMore: true);
     }
   }
 
   @override
   void dispose() {
     _searchController.dispose();
+    _scrollController.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
+    final music = context.watch<MusicProvider>();
+    final artists = music.popularArtists.isNotEmpty ? music.popularArtists : widget.initialArtists;
     final filteredArtists = _filterText.isEmpty
-        ? _artists
-        : _artists.where((a) {
+        ? artists
+        : artists.where((a) {
             final query = _filterText.toLowerCase();
             return a.name.toLowerCase().contains(query);
           }).toList();
@@ -85,7 +86,7 @@ class _SeeAllArtistsScreenState extends State<SeeAllArtistsScreen> {
               ),
             ),
             Text(
-              '${_artists.length} spotlight indie musicians',
+              '${artists.length} spotlight indie musicians',
               style: const TextStyle(
                 fontSize: 11.5,
                 color: AppColors.textMuted,
@@ -120,6 +121,7 @@ class _SeeAllArtistsScreenState extends State<SeeAllArtistsScreen> {
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 950),
               child: CustomScrollView(
+                controller: _scrollController,
                 physics: const BouncingScrollPhysics(),
                 slivers: [
                   // App Creator Special Spotlight Card (Mohammed Sajad VT)
@@ -288,7 +290,7 @@ class _SeeAllArtistsScreenState extends State<SeeAllArtistsScreen> {
                   ),
 
                   // Responsive Artists Grid
-                  if (filteredArtists.isEmpty && !_isLoading)
+                  if (filteredArtists.isEmpty && !music.isLoadingArtists)
                     SliverFillRemaining(
                       hasScrollBody: false,
                       child: Center(
@@ -325,7 +327,7 @@ class _SeeAllArtistsScreenState extends State<SeeAllArtistsScreen> {
                       ),
                     ),
 
-                  if (_isLoading)
+                  if (music.isLoadingArtists)
                     const SliverToBoxAdapter(
                       child: Padding(
                         padding: EdgeInsets.all(24),

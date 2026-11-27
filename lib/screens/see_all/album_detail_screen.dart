@@ -23,25 +23,64 @@ class AlbumDetailScreen extends StatefulWidget {
 }
 
 class _AlbumDetailScreenState extends State<AlbumDetailScreen> {
+  final ScrollController _scrollController = ScrollController();
   List<TrackModel> _tracks = [];
   bool _isLoading = true;
+  bool _isLoadingMore = false;
+  bool _hasMore = true;
+  int _offset = 0;
+  static const int _pageSize = 100;
 
   @override
   void initState() {
     super.initState();
+    _scrollController.addListener(_onScroll);
     _loadAlbumTracks();
   }
 
-  Future<void> _loadAlbumTracks() async {
-    setState(() => _isLoading = true);
+  void _onScroll() {
+    if (!_scrollController.hasClients) return;
+    if (_scrollController.position.pixels >= _scrollController.position.maxScrollExtent - 400) {
+      _loadAlbumTracks(loadMore: true);
+    }
+  }
+
+  Future<void> _loadAlbumTracks({bool loadMore = false}) async {
+    if (loadMore && (_isLoading || _isLoadingMore || !_hasMore)) return;
+    setState(() {
+      if (loadMore) {
+        _isLoadingMore = true;
+      } else {
+        _isLoading = true;
+        _offset = 0;
+        _hasMore = true;
+      }
+    });
     final music = context.read<MusicProvider>();
-    final tracks = await music.getAlbumTracks(widget.album);
+    final tracks = await music.getAlbumTracks(widget.album, limit: _pageSize, offset: _offset);
     if (mounted) {
       setState(() {
-        _tracks = tracks;
-        _isLoading = false;
+        if (loadMore) {
+          final existingIds = _tracks.map((t) => t.id).toSet();
+          final newTracks = tracks.where((t) => existingIds.add(t.id)).toList();
+          _tracks.addAll(newTracks);
+          _offset += _pageSize;
+          if (tracks.isEmpty || newTracks.isEmpty) _hasMore = false;
+          _isLoadingMore = false;
+        } else {
+          _tracks = tracks;
+          _offset = _pageSize;
+          _hasMore = tracks.isNotEmpty;
+          _isLoading = false;
+        }
       });
     }
+  }
+
+  @override
+  void dispose() {
+    _scrollController.dispose();
+    super.dispose();
   }
 
   @override
@@ -53,6 +92,7 @@ class _AlbumDetailScreenState extends State<AlbumDetailScreen> {
       body: Stack(
         children: [
           CustomScrollView(
+            controller: _scrollController,
             physics: const BouncingScrollPhysics(),
             slivers: [
               // Dynamic Sliver App Bar with Album Cover Art
@@ -289,6 +329,16 @@ class _AlbumDetailScreenState extends State<AlbumDetailScreen> {
                       );
                     },
                     childCount: _tracks.length,
+                  ),
+                ),
+
+              if (_isLoadingMore)
+                const SliverToBoxAdapter(
+                  child: Padding(
+                    padding: EdgeInsets.symmetric(vertical: 20),
+                    child: Center(
+                      child: CircularProgressIndicator(strokeWidth: 2.5, color: AppColors.secondary),
+                    ),
                   ),
                 ),
 

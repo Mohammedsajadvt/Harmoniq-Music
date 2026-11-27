@@ -22,41 +22,42 @@ class SeeAllAlbumsScreen extends StatefulWidget {
 
 class _SeeAllAlbumsScreenState extends State<SeeAllAlbumsScreen> {
   final TextEditingController _searchController = TextEditingController();
-  List<AlbumModel> _albums = [];
+  final ScrollController _scrollController = ScrollController();
   String _filterText = '';
-  bool _isLoading = false;
 
   @override
   void initState() {
     super.initState();
-    _albums = widget.initialAlbums;
-    _fetchMoreAlbums();
+    _scrollController.addListener(_onScroll);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final music = context.read<MusicProvider>();
+      if (music.featuredAlbums.isEmpty) {
+        music.fetchFeaturedAlbums();
+      }
+    });
   }
 
-  Future<void> _fetchMoreAlbums() async {
-    if (_albums.length >= 50) return;
-    setState(() => _isLoading = true);
-    final music = context.read<MusicProvider>();
-    final extended = await music.fetchAllAlbums(limit: 50);
-    if (mounted) {
-      setState(() {
-        _albums = extended.isNotEmpty ? extended : widget.initialAlbums;
-        _isLoading = false;
-      });
+  void _onScroll() {
+    if (!_scrollController.hasClients) return;
+    if (_scrollController.position.pixels >= _scrollController.position.maxScrollExtent - 400) {
+      context.read<MusicProvider>().fetchFeaturedAlbums(loadMore: true);
     }
   }
 
   @override
   void dispose() {
     _searchController.dispose();
+    _scrollController.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
+    final music = context.watch<MusicProvider>();
+    final albums = music.featuredAlbums.isNotEmpty ? music.featuredAlbums : widget.initialAlbums;
     final filteredAlbums = _filterText.isEmpty
-        ? _albums
-        : _albums.where((a) {
+        ? albums
+        : albums.where((a) {
             final query = _filterText.toLowerCase();
             return a.name.toLowerCase().contains(query) || a.artistName.toLowerCase().contains(query);
           }).toList();
@@ -84,7 +85,7 @@ class _SeeAllAlbumsScreenState extends State<SeeAllAlbumsScreen> {
               ),
             ),
             Text(
-              '${_albums.length} complete records & collections',
+              '${albums.length} complete records & collections',
               style: const TextStyle(
                 fontSize: 11.5,
                 color: AppColors.textMuted,
@@ -119,6 +120,7 @@ class _SeeAllAlbumsScreenState extends State<SeeAllAlbumsScreen> {
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 950),
               child: CustomScrollView(
+                controller: _scrollController,
                 physics: const BouncingScrollPhysics(),
                 slivers: [
                   // Search / Filter header
@@ -163,7 +165,7 @@ class _SeeAllAlbumsScreenState extends State<SeeAllAlbumsScreen> {
                   ),
 
                   // Responsive Albums Grid
-                  if (filteredAlbums.isEmpty && !_isLoading)
+                  if (filteredAlbums.isEmpty && !music.isLoadingAlbums)
                     SliverFillRemaining(
                       hasScrollBody: false,
                       child: Center(
@@ -200,7 +202,7 @@ class _SeeAllAlbumsScreenState extends State<SeeAllAlbumsScreen> {
                       ),
                     ),
 
-                  if (_isLoading)
+                  if (music.isLoadingAlbums)
                     const SliverToBoxAdapter(
                       child: Padding(
                         padding: EdgeInsets.all(24),

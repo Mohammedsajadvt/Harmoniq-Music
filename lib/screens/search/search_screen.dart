@@ -197,7 +197,7 @@ class _SearchScreenState extends State<SearchScreen> {
   }
 
   Widget _buildSearchBody(MusicProvider music, AudioPlayerProvider player) {
-    if (music.isSearching) {
+    if (music.isSearching && music.searchResults.isEmpty) {
       return const Center(
         child: SpinKitWave(color: AppColors.secondary, size: 36),
       );
@@ -270,8 +270,19 @@ class _SearchScreenState extends State<SearchScreen> {
       controller: _scrollController,
       physics: const BouncingScrollPhysics(),
       padding: const EdgeInsets.only(bottom: 120),
-      itemCount: music.searchResults.length,
+      itemCount: music.searchResults.length + (music.isSearching ? 1 : 0),
       itemBuilder: (context, index) {
+        if (index >= music.searchResults.length) {
+          return const Padding(
+            padding: EdgeInsets.symmetric(vertical: 20),
+            child: Center(
+              child: CircularProgressIndicator(
+                strokeWidth: 2.5,
+                color: AppColors.secondary,
+              ),
+            ),
+          );
+        }
         final track = music.searchResults[index];
         return TrackTile(
           track: track,

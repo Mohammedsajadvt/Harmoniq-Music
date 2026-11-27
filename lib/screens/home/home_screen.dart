@@ -27,6 +27,7 @@ class HomeScreen extends StatefulWidget {
 }
 
 class _HomeScreenState extends State<HomeScreen> {
+  late final ScrollController _mainScrollController;
   late final ScrollController _trendingScrollController;
   late final ScrollController _upcomingScrollController;
   late final ScrollController _royaltyFreeScrollController;
@@ -35,9 +36,19 @@ class _HomeScreenState extends State<HomeScreen> {
   late final ScrollController _artistsScrollController;
   late final ScrollController _filterChipsScrollController;
 
+  void _attachInfiniteScroll(ScrollController controller, VoidCallback onLoadMore, {double threshold = 300}) {
+    controller.addListener(() {
+      if (!controller.hasClients) return;
+      if (controller.position.pixels >= controller.position.maxScrollExtent - threshold) {
+        onLoadMore();
+      }
+    });
+  }
+
   @override
   void initState() {
     super.initState();
+    _mainScrollController = ScrollController();
     _trendingScrollController = ScrollController();
     _upcomingScrollController = ScrollController();
     _royaltyFreeScrollController = ScrollController();
@@ -45,10 +56,37 @@ class _HomeScreenState extends State<HomeScreen> {
     _albumsScrollController = ScrollController();
     _artistsScrollController = ScrollController();
     _filterChipsScrollController = ScrollController();
+
+    _attachInfiniteScroll(_mainScrollController, () {
+      final music = context.read<MusicProvider>();
+      if (music.selectedGenre.toLowerCase() != 'all') {
+        music.fetchGenreTracks(music.selectedGenre, loadMore: true);
+      }
+    }, threshold: 400);
+    _attachInfiniteScroll(_trendingScrollController, () {
+      context.read<MusicProvider>().fetchTrendingTracks(loadMore: true);
+    });
+    _attachInfiniteScroll(_upcomingScrollController, () {
+      context.read<MusicProvider>().fetchUpcomingTracks(loadMore: true);
+    });
+    _attachInfiniteScroll(_royaltyFreeScrollController, () {
+      context.read<MusicProvider>().fetchRoyaltyFreeTracks(loadMore: true);
+    });
+    _attachInfiniteScroll(_genreScrollController, () {
+      final music = context.read<MusicProvider>();
+      music.fetchGenreTracks(music.selectedGenre, loadMore: true);
+    });
+    _attachInfiniteScroll(_albumsScrollController, () {
+      context.read<MusicProvider>().fetchFeaturedAlbums(loadMore: true);
+    });
+    _attachInfiniteScroll(_artistsScrollController, () {
+      context.read<MusicProvider>().fetchPopularArtists(loadMore: true);
+    });
   }
 
   @override
   void dispose() {
+    _mainScrollController.dispose();
     _trendingScrollController.dispose();
     _upcomingScrollController.dispose();
     _royaltyFreeScrollController.dispose();
@@ -78,6 +116,7 @@ class _HomeScreenState extends State<HomeScreen> {
         backgroundColor: AppColors.surface,
         onRefresh: () => music.loadHomeData(),
         child: CustomScrollView(
+          controller: _mainScrollController,
           physics: const BouncingScrollPhysics(),
           slivers: [
             // Sliver Header with Dynamic Greeting & Hero
@@ -151,6 +190,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   player,
                   controller: _genreScrollController,
                   isLoading: music.isLoadingGenre && music.genreTracks.isEmpty,
+                  isLoadingMore: music.isLoadingGenre && music.genreTracks.isNotEmpty,
                 ),
               ),
               SliverToBoxAdapter(
@@ -175,6 +215,15 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
               ),
               _buildGenreTrackList(music, player),
+              if (music.isLoadingGenre && music.genreTracks.isNotEmpty)
+                const SliverToBoxAdapter(
+                  child: Padding(
+                    padding: EdgeInsets.symmetric(vertical: 16),
+                    child: Center(
+                      child: CircularProgressIndicator(strokeWidth: 2.5, color: AppColors.secondary),
+                    ),
+                  ),
+                ),
             ],
 
             // === GLOBAL HOME VIEW (When 'All' is selected) ===
@@ -206,6 +255,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   player,
                   controller: _trendingScrollController,
                   isLoading: music.isLoadingTrending && music.trendingTracks.isEmpty,
+                  isLoadingMore: music.isLoadingTrending && music.trendingTracks.isNotEmpty,
                 ),
               ),
 
@@ -237,6 +287,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     player,
                     controller: _upcomingScrollController,
                     isLoading: music.isLoadingUpcoming && music.upcomingTracks.isEmpty,
+                    isLoadingMore: music.isLoadingUpcoming && music.upcomingTracks.isNotEmpty,
                   ),
                 ),
               ],
@@ -269,6 +320,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     player,
                     controller: _royaltyFreeScrollController,
                     isLoading: music.isLoadingRoyaltyFree && music.royaltyFreeTracks.isEmpty,
+                    isLoadingMore: music.isLoadingRoyaltyFree && music.royaltyFreeTracks.isNotEmpty,
                   ),
                 ),
               ],
@@ -294,7 +346,12 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
               ),
               SliverToBoxAdapter(
-                child: _buildAlbumsList(music.featuredAlbums, player, controller: _albumsScrollController),
+                child: _buildAlbumsList(
+                  music.featuredAlbums,
+                  player,
+                  controller: _albumsScrollController,
+                  isLoadingMore: music.isLoadingAlbums && music.featuredAlbums.isNotEmpty,
+                ),
               ),
             ],
 
@@ -318,7 +375,11 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
               ),
               SliverToBoxAdapter(
-                child: _buildArtistsList(music.popularArtists, controller: _artistsScrollController),
+                child: _buildArtistsList(
+                  music.popularArtists,
+                  controller: _artistsScrollController,
+                  isLoadingMore: music.isLoadingArtists && music.popularArtists.isNotEmpty,
+                ),
               ),
             ],
 
@@ -770,6 +831,7 @@ class _HomeScreenState extends State<HomeScreen> {
     List<TrackModel> tracks,
     AudioPlayerProvider player, {
     bool isLoading = false,
+    bool isLoadingMore = false,
     ScrollController? controller,
   }) {
     if (isLoading && tracks.isEmpty) {
@@ -792,8 +854,16 @@ class _HomeScreenState extends State<HomeScreen> {
         scrollDirection: Axis.horizontal,
         physics: const BouncingScrollPhysics(),
         padding: const EdgeInsets.symmetric(horizontal: 16),
-        itemCount: tracks.length,
+        itemCount: tracks.length + (isLoadingMore ? 1 : 0),
         itemBuilder: (context, index) {
+          if (index >= tracks.length) {
+            return const SizedBox(
+              width: 64,
+              child: Center(
+                child: CircularProgressIndicator(strokeWidth: 2.2, color: AppColors.secondary),
+              ),
+            );
+          }
           final track = tracks[index];
           final isCurrent = player.currentTrack?.id == track.id;
 
@@ -884,6 +954,7 @@ class _HomeScreenState extends State<HomeScreen> {
     List<AlbumModel> albums,
     AudioPlayerProvider player, {
     ScrollController? controller,
+    bool isLoadingMore = false,
   }) {
     return SizedBox(
       height: 180,
@@ -892,8 +963,16 @@ class _HomeScreenState extends State<HomeScreen> {
         scrollDirection: Axis.horizontal,
         physics: const BouncingScrollPhysics(),
         padding: const EdgeInsets.symmetric(horizontal: 16),
-        itemCount: albums.length,
+        itemCount: albums.length + (isLoadingMore ? 1 : 0),
         itemBuilder: (context, index) {
+          if (index >= albums.length) {
+            return const SizedBox(
+              width: 64,
+              child: Center(
+                child: CircularProgressIndicator(strokeWidth: 2.2, color: AppColors.secondary),
+              ),
+            );
+          }
           final album = albums[index];
           return GestureDetector(
             onTap: () {
@@ -958,6 +1037,7 @@ class _HomeScreenState extends State<HomeScreen> {
   Widget _buildArtistsList(
     List<ArtistModel> artists, {
     ScrollController? controller,
+    bool isLoadingMore = false,
   }) {
     return SizedBox(
       height: 120,
@@ -966,8 +1046,16 @@ class _HomeScreenState extends State<HomeScreen> {
         scrollDirection: Axis.horizontal,
         physics: const BouncingScrollPhysics(),
         padding: const EdgeInsets.symmetric(horizontal: 16),
-        itemCount: artists.length,
+        itemCount: artists.length + (isLoadingMore ? 1 : 0),
         itemBuilder: (context, index) {
+          if (index >= artists.length) {
+            return const SizedBox(
+              width: 56,
+              child: Center(
+                child: CircularProgressIndicator(strokeWidth: 2.2, color: AppColors.secondary),
+              ),
+            );
+          }
           final artist = artists[index];
           return GestureDetector(
             onTap: () {

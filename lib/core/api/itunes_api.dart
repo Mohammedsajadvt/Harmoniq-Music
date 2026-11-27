@@ -46,7 +46,7 @@ class ITunesApi {
     );
   }
 
-  /// Search tracks with high precision across global and Indian/regional music libraries
+  /// Search tracks with high precision across global and Indian/regional music libraries (Supports multi-batch pagination)
   Future<List<TrackModel>> searchTracks({
     required String query,
     int limit = 100,
@@ -58,33 +58,48 @@ class ITunesApi {
         ? (query.toLowerCase().contains(langTag.toLowerCase()) ? query : '$query $langTag')
         : query;
 
-    final effectiveLimit = limit.clamp(1, 200);
+    final List<TrackModel> allTracks = [];
+    int remaining = limit;
+    int currentOffset = offset;
 
-    final uri = Uri.parse(
-      'https://itunes.apple.com/search'
-      '?term=${Uri.encodeComponent(effectiveQuery)}'
-      '&entity=song'
-      '&limit=$effectiveLimit'
-      '&offset=$offset',
-    );
+    while (remaining > 0) {
+      final effectiveLimit = remaining.clamp(1, 200);
 
-    debugPrint('🔍 [ITunesApi] High-Precision Search: $uri');
+      final uri = Uri.parse(
+        'https://itunes.apple.com/search'
+        '?term=${Uri.encodeComponent(effectiveQuery)}'
+        '&entity=song'
+        '&limit=$effectiveLimit'
+        '&offset=$currentOffset',
+      );
 
-    try {
-      final response = await _client.get(uri).timeout(const Duration(seconds: 8));
+      debugPrint('🔍 [ITunesApi] High-Precision Search: $uri');
 
-      if (response.statusCode == 200) {
-        final data = json.decode(response.body);
-        final List results = data['results'] ?? [];
+      try {
+        final response = await _client.get(uri).timeout(const Duration(seconds: 8));
 
-        final tracks = results.map((item) => _mapITunesTrack(item as Map<String, dynamic>)).toList();
-        debugPrint('✅ [ITunesApi] Found ${tracks.length} exact matching tracks for "$effectiveQuery"');
-        return tracks;
+        if (response.statusCode == 200) {
+          final data = json.decode(response.body);
+          final List results = data['results'] ?? [];
+          if (results.isEmpty) break;
+
+          final batch = results.map((item) => _mapITunesTrack(item as Map<String, dynamic>)).toList();
+          allTracks.addAll(batch);
+          currentOffset += results.length;
+          remaining -= results.length;
+
+          if (results.length < effectiveLimit) break;
+        } else {
+          break;
+        }
+      } catch (e) {
+        debugPrint('❌ [ITunesApi] searchTracks error: $e');
+        break;
       }
-    } catch (e) {
-      debugPrint('❌ [ITunesApi] searchTracks error: $e');
     }
-    return [];
+
+    debugPrint('✅ [ITunesApi] Found ${allTracks.length} exact matching tracks for "$effectiveQuery"');
+    return allTracks;
   }
 
   /// Fetch tracks specifically tailored for a genre / mood filter

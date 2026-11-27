@@ -74,20 +74,31 @@ class SpotifyApi {
     if (saavnTracks.isNotEmpty) return saavnTracks;
 
     try {
-      final effectiveLimit = limit.clamp(1, 50);
-      final uri = Uri.parse('${ApiConstants.spotifyBaseUrl}/me/top/tracks?time_range=long_term&limit=$effectiveLimit&offset=$offset');
-      debugPrint('🟢 [SpotifyApi] GET Top Tracks: $uri');
+      final List<TrackModel> allTracks = [];
+      int remaining = limit;
+      int currentOffset = offset;
+      while (remaining > 0) {
+        final effectiveLimit = remaining.clamp(1, 50);
+        final uri = Uri.parse('${ApiConstants.spotifyBaseUrl}/me/top/tracks?time_range=long_term&limit=$effectiveLimit&offset=$currentOffset');
+        debugPrint('🟢 [SpotifyApi] GET Top Tracks: $uri');
 
-      final response = await _client.get(uri, headers: _headers).timeout(const Duration(seconds: 8));
+        final response = await _client.get(uri, headers: _headers).timeout(const Duration(seconds: 8));
 
-      if (response.statusCode == 200) {
-        final data = json.decode(response.body);
-        final List items = data['items'] ?? [];
-        final tracks = items.map((item) => _mapSpotifyTrack(item as Map<String, dynamic>)).toList();
-        if (tracks.isNotEmpty) {
-          debugPrint('✅ [SpotifyApi] Loaded ${tracks.length} top tracks');
-          return tracks;
+        if (response.statusCode == 200) {
+          final data = json.decode(response.body);
+          final List items = data['items'] ?? [];
+          if (items.isEmpty) break;
+          allTracks.addAll(items.map((item) => _mapSpotifyTrack(item as Map<String, dynamic>)));
+          currentOffset += items.length;
+          remaining -= items.length;
+          if (items.length < effectiveLimit) break;
+        } else {
+          break;
         }
+      }
+      if (allTracks.isNotEmpty) {
+        debugPrint('✅ [SpotifyApi] Loaded ${allTracks.length} top tracks');
+        return allTracks;
       }
     } catch (e) {
       debugPrint('⚠️ [SpotifyApi] /me/top/tracks fallback: $e');
@@ -242,75 +253,103 @@ class SpotifyApi {
     final epTracks = await EpidemicSoundApi().getTracksByGenre(genre: genre, limit: limit, offset: offset);
     if (epTracks.isNotEmpty) return epTracks;
 
-    return await JamendoApi().getTracksByGenre(genre: genre, limit: limit, language: language);
+    return await JamendoApi().getTracksByGenre(genre: genre, limit: limit, offset: offset, language: language);
   }
 
-  /// Fetch Featured Albums on Spotify (Up to 50 albums)
-  Future<List<AlbumModel>> getFeaturedAlbums({int limit = 50}) async {
+  /// Fetch Featured Albums (Supports unlimited multi-page pagination)
+  Future<List<AlbumModel>> getFeaturedAlbums({int limit = 100, int offset = 0}) async {
     try {
-      final effectiveLimit = limit.clamp(1, 50);
-      final uri = Uri.parse('${ApiConstants.spotifyBaseUrl}/browse/new-releases?limit=$effectiveLimit');
-      final response = await _client.get(uri, headers: _headers).timeout(const Duration(seconds: 8));
+      final List<AlbumModel> allAlbums = [];
+      int remaining = limit;
+      int currentOffset = offset;
 
-      if (response.statusCode == 200) {
-        final data = json.decode(response.body);
-        final albumsObj = data['albums'] as Map<String, dynamic>? ?? {};
-        final List items = albumsObj['items'] ?? [];
+      while (remaining > 0) {
+        final effectiveLimit = remaining.clamp(1, 50);
+        final uri = Uri.parse('${ApiConstants.spotifyBaseUrl}/browse/new-releases?limit=$effectiveLimit&offset=$currentOffset');
+        final response = await _client.get(uri, headers: _headers).timeout(const Duration(seconds: 8));
 
-        final albums = items.map((item) {
-          final images = item['images'] as List? ?? [];
-          final artists = item['artists'] as List? ?? [];
-          return AlbumModel(
-            id: 'sp_album_${item['id']}',
-            name: item['name'] ?? 'Album',
-            releasedate: item['release_date'] ?? '',
-            artistId: artists.isNotEmpty ? (artists.first['id']?.toString() ?? '') : '',
-            artistName: artists.map((a) => a['name']).join(', '),
-            image: images.isNotEmpty ? images.first['url'] : '',
-          );
-        }).toList();
+        if (response.statusCode == 200) {
+          final data = json.decode(response.body);
+          final albumsObj = data['albums'] as Map<String, dynamic>? ?? {};
+          final List items = albumsObj['items'] ?? [];
+          if (items.isEmpty) break;
 
-        if (albums.isNotEmpty) return albums;
+          final batch = items.map((item) {
+            final images = item['images'] as List? ?? [];
+            final artists = item['artists'] as List? ?? [];
+            return AlbumModel(
+              id: 'sp_album_${item['id']}',
+              name: item['name'] ?? 'Album',
+              releasedate: item['release_date'] ?? '',
+              artistId: artists.isNotEmpty ? (artists.first['id']?.toString() ?? '') : '',
+              artistName: artists.map((a) => a['name']).join(', '),
+              image: images.isNotEmpty ? images.first['url'] : '',
+            );
+          }).toList();
+
+          allAlbums.addAll(batch);
+          currentOffset += items.length;
+          remaining -= items.length;
+          if (items.length < effectiveLimit) break;
+        } else {
+          break;
+        }
       }
+
+      if (allAlbums.isNotEmpty) return allAlbums;
     } catch (e) {
       debugPrint('❌ [SpotifyApi] getFeaturedAlbums error: $e');
     }
 
-    final saavnAlbums = await SaavnApi().getFeaturedAlbums(limit: limit);
+    final saavnAlbums = await SaavnApi().getFeaturedAlbums(limit: limit, offset: offset);
     if (saavnAlbums.isNotEmpty) return saavnAlbums;
 
-    return await JamendoApi().getFeaturedAlbums(limit: limit);
+    return await JamendoApi().getFeaturedAlbums(limit: limit, offset: offset);
   }
 
-  /// Fetch Popular Artists on Spotify (Up to 50 artists)
-  Future<List<ArtistModel>> getPopularArtists({int limit = 50}) async {
+  /// Fetch Popular Artists (Supports unlimited multi-page pagination)
+  Future<List<ArtistModel>> getPopularArtists({int limit = 100, int offset = 0}) async {
     try {
-      final effectiveLimit = limit.clamp(1, 50);
-      final uri = Uri.parse('${ApiConstants.spotifyBaseUrl}/me/top/artists?limit=$effectiveLimit');
-      final response = await _client.get(uri, headers: _headers).timeout(const Duration(seconds: 8));
+      final List<ArtistModel> allArtists = [];
+      int remaining = limit;
+      int currentOffset = offset;
 
-      if (response.statusCode == 200) {
-        final data = json.decode(response.body);
-        final List items = data['items'] ?? [];
+      while (remaining > 0) {
+        final effectiveLimit = remaining.clamp(1, 50);
+        final uri = Uri.parse('${ApiConstants.spotifyBaseUrl}/me/top/artists?limit=$effectiveLimit&offset=$currentOffset');
+        final response = await _client.get(uri, headers: _headers).timeout(const Duration(seconds: 8));
 
-        final artists = items.map((item) {
-          final images = item['images'] as List? ?? [];
-          return ArtistModel(
-            id: 'sp_art_${item['id']}',
-            name: item['name'] ?? 'Artist',
-            image: images.isNotEmpty ? images.first['url'] : '',
-          );
-        }).toList();
+        if (response.statusCode == 200) {
+          final data = json.decode(response.body);
+          final List items = data['items'] ?? [];
+          if (items.isEmpty) break;
 
-        if (artists.isNotEmpty) return artists;
+          final batch = items.map((item) {
+            final images = item['images'] as List? ?? [];
+            return ArtistModel(
+              id: 'sp_art_${item['id']}',
+              name: item['name'] ?? 'Artist',
+              image: images.isNotEmpty ? images.first['url'] : '',
+            );
+          }).toList();
+
+          allArtists.addAll(batch);
+          currentOffset += items.length;
+          remaining -= items.length;
+          if (items.length < effectiveLimit) break;
+        } else {
+          break;
+        }
       }
+
+      if (allArtists.isNotEmpty) return allArtists;
     } catch (e) {
       debugPrint('❌ [SpotifyApi] getPopularArtists error: $e');
     }
 
-    final saavnArtists = await SaavnApi().getPopularArtists(limit: limit);
+    final saavnArtists = await SaavnApi().getPopularArtists(limit: limit, offset: offset);
     if (saavnArtists.isNotEmpty) return saavnArtists;
 
-    return await JamendoApi().getPopularArtists(limit: limit);
+    return await JamendoApi().getPopularArtists(limit: limit, offset: offset);
   }
 }

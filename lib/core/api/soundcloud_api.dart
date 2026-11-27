@@ -25,114 +25,149 @@ class SoundCloudApi {
     debugPrint('🔄 [SoundCloudApi] Rotated client ID to index $_currentClientIdIndex');
   }
 
-  /// Search tracks on SoundCloud
+  /// Search tracks on SoundCloud (Supports unlimited pagination)
   Future<List<TrackModel>> searchTracks({
     required String query,
-    int limit = 20,
+    int limit = 100,
+    int offset = 0,
     LanguageOption? language,
   }) async {
     final searchQuery = (language != null && language.searchTag != null && language.searchTag!.isNotEmpty)
         ? '$query ${language.searchTag}'
         : query;
 
-    final url = Uri.parse(
-      '${ApiConstants.soundCloudV2BaseUrl}/search/tracks'
-      '?q=${Uri.encodeComponent(searchQuery)}'
-      '&client_id=$_activeClientId'
-      '&limit=$limit'
-      '&offset=0',
-    );
+    final List<TrackModel> allTracks = [];
+    int remaining = limit;
+    int currentOffset = offset;
 
-    debugPrint('🔍 [SoundCloudApi] GET: $url');
+    while (remaining > 0) {
+      final batchLimit = remaining.clamp(1, 50);
+      final url = Uri.parse(
+        '${ApiConstants.soundCloudV2BaseUrl}/search/tracks'
+        '?q=${Uri.encodeComponent(searchQuery)}'
+        '&client_id=$_activeClientId'
+        '&limit=$batchLimit'
+        '&offset=$currentOffset',
+      );
 
-    try {
-      final response = await _client.get(url).timeout(const Duration(seconds: 8));
+      debugPrint('🔍 [SoundCloudApi] GET: $url');
 
-      if (response.statusCode == 200) {
-        final data = json.decode(response.body);
-        final List collection = data['collection'] ?? [];
-        final tracks = collection
-            .where((item) => item is Map<String, dynamic> && item['streamable'] != false)
-            .map((item) => _mapSoundCloudTrack(item as Map<String, dynamic>))
-            .where((track) => track.audioUrl.isNotEmpty)
-            .toList();
+      try {
+        final response = await _client.get(url).timeout(const Duration(seconds: 8));
 
-        debugPrint('✅ [SoundCloudApi] Found ${tracks.length} tracks for "$query"');
-        return tracks;
-      } else if (response.statusCode == 401 || response.statusCode == 403) {
-        _rotateClientId();
+        if (response.statusCode == 200) {
+          final data = json.decode(response.body);
+          final List collection = data['collection'] ?? [];
+          if (collection.isEmpty) break;
+
+          final batch = collection
+              .where((item) => item is Map<String, dynamic> && item['streamable'] != false)
+              .map((item) => _mapSoundCloudTrack(item as Map<String, dynamic>))
+              .where((track) => track.audioUrl.isNotEmpty)
+              .toList();
+
+          allTracks.addAll(batch);
+          currentOffset += collection.length;
+          remaining -= collection.length;
+          if (collection.length < batchLimit) break;
+        } else if (response.statusCode == 401 || response.statusCode == 403) {
+          _rotateClientId();
+          break;
+        } else {
+          break;
+        }
+      } catch (e) {
+        debugPrint('❌ [SoundCloudApi] Search error: $e');
+        break;
       }
-    } catch (e) {
-      debugPrint('❌ [SoundCloudApi] Search error: $e');
     }
 
-    return [];
+    debugPrint('✅ [SoundCloudApi] Found ${allTracks.length} tracks for "$query"');
+    return allTracks;
   }
 
-  /// Get Trending / Charts from SoundCloud
+  /// Get Trending / Charts from SoundCloud (Supports unlimited pagination)
   Future<List<TrackModel>> getTrendingTracks({
-    int limit = 20,
+    int limit = 100,
+    int offset = 0,
     LanguageOption? language,
   }) async {
     String genre = 'soundcloud:genres:all-music';
     if (language != null && language.searchTag != null && language.searchTag!.isNotEmpty) {
-      // If language specified, search top tracks for that language
-      return searchTracks(query: language.searchTag!, limit: limit);
+      return searchTracks(query: language.searchTag!, limit: limit, offset: offset);
     }
 
-    final url = Uri.parse(
-      '${ApiConstants.soundCloudV2BaseUrl}/charts'
-      '?kind=top'
-      '&genre=${Uri.encodeComponent(genre)}'
-      '&client_id=$_activeClientId'
-      '&limit=$limit'
-      '&offset=0',
-    );
+    final List<TrackModel> allTracks = [];
+    int remaining = limit;
+    int currentOffset = offset;
 
-    debugPrint('🔥 [SoundCloudApi] GET Charts: $url');
+    while (remaining > 0) {
+      final batchLimit = remaining.clamp(1, 50);
+      final url = Uri.parse(
+        '${ApiConstants.soundCloudV2BaseUrl}/charts'
+        '?kind=top'
+        '&genre=${Uri.encodeComponent(genre)}'
+        '&client_id=$_activeClientId'
+        '&limit=$batchLimit'
+        '&offset=$currentOffset',
+      );
 
-    try {
-      final response = await _client.get(url).timeout(const Duration(seconds: 8));
+      debugPrint('🔥 [SoundCloudApi] GET Charts: $url');
 
-      if (response.statusCode == 200) {
-        final data = json.decode(response.body);
-        final List collection = data['collection'] ?? [];
-        final tracks = <TrackModel>[];
+      try {
+        final response = await _client.get(url).timeout(const Duration(seconds: 8));
 
-        for (final item in collection) {
-          if (item is Map<String, dynamic> && item['track'] is Map<String, dynamic>) {
-            final trackData = item['track'] as Map<String, dynamic>;
-            final mapped = _mapSoundCloudTrack(trackData);
-            if (mapped.audioUrl.isNotEmpty) {
-              tracks.add(mapped);
+        if (response.statusCode == 200) {
+          final data = json.decode(response.body);
+          final List collection = data['collection'] ?? [];
+          if (collection.isEmpty) break;
+
+          for (final item in collection) {
+            if (item is Map<String, dynamic> && item['track'] is Map<String, dynamic>) {
+              final trackData = item['track'] as Map<String, dynamic>;
+              final mapped = _mapSoundCloudTrack(trackData);
+              if (mapped.audioUrl.isNotEmpty) {
+                allTracks.add(mapped);
+              }
             }
           }
-        }
 
-        debugPrint('✅ [SoundCloudApi] Loaded ${tracks.length} trending chart tracks');
-        return tracks;
-      } else if (response.statusCode == 401 || response.statusCode == 403) {
-        _rotateClientId();
+          currentOffset += collection.length;
+          remaining -= collection.length;
+          if (collection.length < batchLimit) break;
+        } else if (response.statusCode == 401 || response.statusCode == 403) {
+          _rotateClientId();
+          break;
+        } else {
+          break;
+        }
+      } catch (e) {
+        debugPrint('❌ [SoundCloudApi] Trending error: $e');
+        break;
       }
-    } catch (e) {
-      debugPrint('❌ [SoundCloudApi] Trending error: $e');
+    }
+
+    if (allTracks.isNotEmpty) {
+      debugPrint('✅ [SoundCloudApi] Loaded ${allTracks.length} trending chart tracks');
+      return allTracks;
     }
 
     // Fallback to searching popular EDM/Pop tracks on SoundCloud
-    return searchTracks(query: 'Trending Hits 2026', limit: limit);
+    return searchTracks(query: 'Trending Hits 2026', limit: limit, offset: offset);
   }
 
   /// Get tracks by Genre on SoundCloud
   Future<List<TrackModel>> getTracksByGenre({
     required String genre,
-    int limit = 20,
+    int limit = 100,
+    int offset = 0,
     LanguageOption? language,
   }) async {
     if (genre.toLowerCase() == 'all') {
-      return getTrendingTracks(limit: limit, language: language);
+      return getTrendingTracks(limit: limit, offset: offset, language: language);
     }
 
-    return searchTracks(query: genre, limit: limit, language: language);
+    return searchTracks(query: genre, limit: limit, offset: offset, language: language);
   }
 
   /// Resolve progressive stream URL if needed
